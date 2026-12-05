@@ -74,7 +74,11 @@ function createMetaService({ config = defaultConfig, legal = defaultLegal } = {}
           facebook: Boolean(config.social?.facebookAppId && config.social?.facebookAppSecret),
         },
       },
-      limits: { ...LIMITS },
+      limits: {
+        ...LIMITS,
+        audioMaxBytes: config.media.audioMaxBytes,
+        audioMaxDurationMs: config.media.audioMaxDurationMs,
+      },
     };
     if (Object.keys(config.app.latestVersions).length > 0) body.latestVersion = { ...config.app.latestVersions };
     return body;

@@ -36,6 +36,23 @@ function createLocalStorage({ dir, publicUrl }) {
       await fs.writeFile(partial, body);
       await fs.rename(partial, file);
     },
+    /**
+     * Save the file at `source` (a temporary file on this machine) under `key` without reading it into memory:
+     * for posted audio, which can be hundreds of megabytes. The source is left in place (the caller deletes it).
+     * An object storage driver would stream the file up instead.
+     */
+    async putFile(key, source) {
+      const file = fileFor(key);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const partial = `${file}.${process.pid}.part`;
+      try {
+        await fs.copyFile(source, partial);
+        await fs.rename(partial, file);
+      } catch (err) {
+        await fs.rm(partial, { force: true });
+        throw err;
+      }
+    },
     /** The file saved under `key` (scripts/backfill-image-palette.js reads stored images back). */
     async get(key) {
       return fs.readFile(fileFor(key));

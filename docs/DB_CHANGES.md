@@ -8,6 +8,31 @@ Every change this API makes to the MongoDB database is recorded here, in the sam
 
 ---
 
+## 2026-12-06: Posting (drafts, audio, cover, publish, album order)
+
+**Existing data affected:** none. Existing `contents` documents are not changed and no existing index changes. Publishing writes new `contents` documents (and adds 1 to the `songCount` of the album a song is put on); everything else is a new collection. `GET /v1/me/content`, the Profile and the player read `contents` exactly as before, and a draft is never in `contents`.
+
+**New collection**
+
+| Collection | Holds | Indexes | Clean-up |
+| --- | --- | --- | --- |
+| `posts` | One song or story a user is making (`POST /v1/me/posts`): `ownerId` (`users` id), `type` (`song` or `story`), `status` (`draft`, `publishing`, `published`), `publishingAt`, `title`, `albumId`, `genre`, `tags[]`, `location`, `backgroundTrackId`, `reduceNoise`, `audio` (`key`, `mimeType`, `sizeBytes`, `durationMs`, `status`, `uploadedAt`), `waveform` (128 numbers), `image` (`path`, `width`, `height`, `variants`, `palette`, `blurhash`), `contentId` (the `contents` item made by publishing), `publishedAt`, `createdAt`, `updatedAt` | `owner_recent` `{ownerId: 1, createdAt: -1, _id: -1}` (the owner check of every read, and "my drafts, newest first"); `owner_status` `{ownerId: 1, status: 1}` (finding a user's drafts, and a post stuck in `publishing`) | Discarding a draft (`DELETE /v1/me/posts/{postId}`) deletes the row and its audio and cover files. A published row stays (it links to its content item). Abandoned drafts are never deleted automatically: a clean-up job is a later decision (about 1 KB per row, plus the files in storage). Account deletion (not built) must delete the user's rows and files. |
+
+**New optional fields on `contents`** (songs and stories made by publishing; no defaults, so no existing document gets them and no migration is needed): `genre` (string), `tags` (array of strings), `location` (string), `backgroundTrackId` (string), `reduceNoise` (boolean), `publishedAt` (date). Nothing reads them yet. Publishing also sets the fields the player already reads (`audio`, `waveform`, `image` with palette and blurhash, `durationSec`, and `albumId` and `trackNumber` for a song on an album).
+
+**Writes and concurrency:** every change to a draft filters on `status: 'draft'`, so two requests at once cannot both win. Publishing first claims the post (`draft` to `publishing`, one atomic update; a claim older than 2 minutes counts as dead and can be taken over), then inserts the `contents` item, adds 1 to the album's `songCount` (`updateOne` with an update pipeline), and marks the post `published`; on any failure it undoes what it did and puts the post back to `draft`. There are no transactions. The new song's `trackNumber` is the album's highest plus 1, read just before the insert: two different songs published into the same album at the same moment could get the same number (ties are ordered by `_id`, and `PUT /v1/me/albums/{albumId}/songs` renumbers). `PUT /v1/me/albums/{albumId}/songs` reads the album's songs, then updates their `trackNumber` in one `bulkWrite` and sets the album's `songCount`; it uses the `album_order` index.
+
+**Files (not in the database):** audio is stored at `audio/<userId>/<postId>/<random>/audio.<ext>` and covers at `covers/<userId>/<random>/<width>.jpg` through the storage driver (local disk today, so object storage is still needed before production; audio up to 200 MB needs it).
+
+**Rollback:**
+- Stop the new code.
+- Drop `posts`.
+- The new optional `contents` fields can stay (nothing else reads them) or be removed with `$unset`. Songs and stories made by publishing are normal `contents` rows; delete them only if the posts should disappear too (find them by `publishedAt` existing). Delete the `audio/` and `covers/` folders of storage for those users.
+
+**Reviewed by:** _pending (database owner)_
+
+---
+
 ## 2026-11-20: Artist pages and following artists
 
 **Existing data affected:** none. Nothing in existing documents is written; `contents` and `users` are only read. Everything else below is new: one new collection.

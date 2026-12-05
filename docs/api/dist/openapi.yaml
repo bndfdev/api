@@ -79,6 +79,26 @@ tags:
     description: Signed-in devices and linked sign-in methods.
   - name: Devices
     description: Push notification registration.
+  - name: Posting
+    description: |
+      Making a song or story: a private draft, its audio and cover, then
+      publishing it as a normal `Content` item (built in
+      `src/modules/posts`; the recording phase of the app). Accounts only:
+      guests get `403 GUEST_NOT_ALLOWED`.
+
+      - A draft is a **post**, kept apart from `Content`: it is not in
+        `GET /me/content`, the Profile or the player until it is published.
+      - Flow: `POST /me/posts`, then `PUT .../audio` and optionally
+        `PUT .../image` and `PATCH` for the details, then
+        `POST .../publish`. Only a draft can change (`POST_NOT_DRAFT`).
+      - **No audio processing yet** (no audio tools on the server): the
+        app sends the length and the loudness samples, the server makes the
+        128-level waveform from them and trusts the length within the
+        limits in `GET /config`.
+      - A published song plays through `GET /songs/{songId}` and
+        `/playback` unchanged. Stories are published as `type: story`
+        items, but the player's endpoints serve songs only.
+      - Retries: `Idempotency-Key` on creating, uploading and publishing.
   - name: Player
     description: |
       Listening: songs, albums, playlists, playback addresses, transcripts
@@ -276,6 +296,8 @@ paths:
                   avatarMaxBytes: 10485760
                   bannerMaxBytes: 10485760
                   nameMaxLength: 50
+                  audioMaxBytes: 209715200
+                  audioMaxDurationMs: 1800000
         '304':
           $ref: '#/components/responses/NotModified'
         '426':
@@ -3797,6 +3819,493 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+  /me/posts:
+    post:
+      operationId: createPost
+      tags:
+        - Posting
+      summary: Start a draft song or story
+      description: |
+        Creates a draft in the user's post workspace. Only `type` is needed;
+        everything else can be sent now or with `PATCH /me/posts/{postId}`. A
+        draft is private: it is not in `GET /me/content`, the Profile or the
+        player until it is published.
+
+        Text fields are trimmed; an empty text counts as not set. `tags` are
+        trimmed, empty ones dropped and duplicates (any case) kept once.
+        `albumId` must be one of the user's own albums and only songs can be on
+        an album. `backgroundTrackId` is stored as sent (there is no
+        background-track catalogue yet).
+
+        Errors: `GUEST_NOT_ALLOWED` (403), `VALIDATION_FAILED` (422; a field
+        error with `ALBUM_NOT_FOUND` for an album that is not the user's).
+      x-rate-limit:
+        - key: account
+          limit: 60
+          window: 1h
+      parameters:
+        - $ref: '#/components/parameters/ClientPlatform'
+        - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PostCreate'
+            example:
+              type: song
+              title: Kites Over Tallow Bay
+              genre: Folk
+              tags:
+                - acoustic
+                - coast
+      responses:
+        '201':
+          description: The draft.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Post'
+              example:
+                id: 6650f1c2a4b7e9d3c1f00d01
+                type: song
+                status: draft
+                title: Kites Over Tallow Bay
+                albumId: null
+                genre: Folk
+                tags:
+                  - acoustic
+                  - coast
+                location: null
+                backgroundTrackId: null
+                reduceNoise: false
+                audio: null
+                waveform: null
+                image: null
+                contentId: null
+                createdAt: '2026-12-06T10:00:00Z'
+                updatedAt: '2026-12-06T10:00:00Z'
+                publishedAt: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/posts/{postId}:
+    get:
+      operationId: getPost
+      tags:
+        - Posting
+      summary: Get one of the user's posts
+      description: |
+        The post as it is now: its details, audio status, waveform and cover.
+        Use it to show the upload strip and to resume a draft. Another user's
+        post and an unknown id are both `POST_NOT_FOUND` (404).
+
+        Errors: `GUEST_NOT_ALLOWED` (403), `POST_NOT_FOUND` (404).
+      x-rate-limit:
+        - key: account
+          limit: 120
+          window: 1m
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientPlatform'
+        - $ref: '#/components/parameters/ClientVersion'
+      responses:
+        '200':
+          description: The post.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Post'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      operationId: updatePost
+      tags:
+        - Posting
+      summary: Change a draft's details
+      description: |
+        JSON Merge Patch: send only the fields to change; `null` clears a
+        field (`reduceNoise` cannot be cleared). The type cannot change. Only
+        a draft can change.
+
+        Errors: `GUEST_NOT_ALLOWED` (403), `POST_NOT_FOUND` (404),
+        `POST_NOT_DRAFT` (409, already published or being published),
+        `VALIDATION_FAILED` (422).
+      x-rate-limit:
+        - key: account
+          limit: 120
+          window: 1m
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientPlatform'
+        - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PostUpdate'
+            example:
+              title: Kites Over Tallow Bay
+              albumId: 6650f1c2a4b7e9d3c1f00c10
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/PostUpdate'
+      responses:
+        '200':
+          description: The draft after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Post'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deletePost
+      tags:
+        - Posting
+      summary: Discard a draft
+      description: |
+        Deletes the draft and the audio and cover files stored for it. A
+        published post cannot be discarded here: it is now a normal song or
+        story.
+
+        Errors: `GUEST_NOT_ALLOWED` (403), `POST_NOT_FOUND` (404),
+        `POST_NOT_DRAFT` (409).
+      x-rate-limit:
+        - key: account
+          limit: 60
+          window: 1m
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientPlatform'
+        - $ref: '#/components/parameters/ClientVersion'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/posts/{postId}/audio:
+    put:
+      operationId: setPostAudio
+      tags:
+        - Posting
+      summary: Upload the recording
+      description: |
+        Sends the audio as `multipart/form-data` and replaces any audio the
+        draft already has. Parts: `file` (the recording), `durationMs` (its
+        length in whole milliseconds) and `levels` (optional, a JSON array of
+        numbers from 0 to 1: the loudness the phone sampled while recording,
+        about 20 a second).
+
+        - **Types** (the part's `Content-Type`, and the file's first bytes must
+          match it): `audio/mp4`, `audio/x-m4a`, `audio/m4a` (an MP4/M4A
+          file), `audio/aac` (ADTS), `audio/mpeg` (MP3), `audio/wav`.
+        - **Limits:** `limits.audioMaxBytes` (200 MB) and
+          `limits.audioMaxDurationMs` (30 minutes) in `GET /config`. The file
+          is streamed to storage, never held in memory. This operation is not
+          limited to the 10 MB of the other uploads.
+        - **No audio processing yet.** The server has no audio tools, so it
+          trusts `durationMs` (it must be at least 1 and within the limit) and
+          does not decode the file. The waveform is made from `levels`: 128
+          values, each the loudest sample of its slice; without `levels` it
+          is flat (0.5). `audio.status` is `ready` as soon as the call
+          answers.
+        - A retry with the same `Idempotency-Key` gets the first answer; the
+          key covers the file's bytes, `durationMs` and `levels`.
+
+        Errors: `GUEST_NOT_ALLOWED` (403), `POST_NOT_FOUND` (404),
+        `POST_NOT_DRAFT` (409), `PAYLOAD_TOO_LARGE` (413, `meta.maxBytes`),
+        `UNSUPPORTED_MEDIA_TYPE` (415, a type that is not listed or bytes that
+        are not that type), `AUDIO_TOO_LONG` (422, `meta.maxDurationMs`),
+        `VALIDATION_FAILED` (422: no file, `durationMs` missing or under 1,
+        `levels` not an array of numbers from 0 to 1 or over 40000 long).
+      x-rate-limit:
+        - key: account
+          limit: 30
+          window: 1h
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientPlatform'
+        - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PostAudioMultipart'
+            encoding:
+              file:
+                contentType: audio/mp4, audio/x-m4a, audio/m4a, audio/aac, audio/mpeg, audio/wav
+              levels:
+                contentType: application/json
+      responses:
+        '200':
+          description: 'The post with its audio (`status: ready`) and waveform.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Post'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/posts/{postId}/image:
+    put:
+      operationId: setPostImage
+      tags:
+        - Posting
+      summary: Upload the cover
+      description: |
+        The cover goes through the same pipeline as a profile photo
+        (`PUT /me/avatar`): `multipart/form-data` with `file` (JPEG, PNG,
+        WebP or HEIC, at most 10 MB) and `crop` (JSON fractions of the photo,
+        square within 2%, at least 200x200 pixels after the crop). EXIF is
+        removed, it is made at 128/256/512/1024 pixels, and its `palette` and
+        `blurhash` are worked out. Replaces any cover the draft has.
+
+        Errors: `GUEST_NOT_ALLOWED` (403), `POST_NOT_FOUND` (404),
+        `POST_NOT_DRAFT` (409), `PAYLOAD_TOO_LARGE` (413),
+        `UNSUPPORTED_MEDIA_TYPE` (415), `IMAGE_UNREADABLE`, `IMAGE_TOO_SMALL`,
+        `IMAGE_DIMENSIONS_TOO_LARGE`, `CROP_INVALID` (422).
+      x-rate-limit:
+        - key: account
+          limit: 60
+          window: 1h
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientPlatform'
+        - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ImageSetMultipart'
+            encoding:
+              file:
+                contentType: image/jpeg, image/png, image/webp, image/heic, image/heif
+              crop:
+                contentType: application/json
+      responses:
+        '200':
+          description: The post with its cover.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Post'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/posts/{postId}/publish:
+    post:
+      operationId: publishPost
+      tags:
+        - Posting
+      summary: Publish a draft
+      description: |
+        Turns the draft into a normal song or story (`Content`), which the
+        Profile lists (`GET /me/content`) and, for a song, the player plays
+        (`GET /songs/{id}`, `/playback`) with no further step. Needs a ready
+        audio and a non-empty title.
+
+        - A song with `albumId` goes **last** on that album (`trackNumber` is
+          the highest plus 1) and the album's `songCount` goes up by 1. The
+          album must still be the user's own.
+        - Publishing is idempotent: a post that is already published answers
+          with the same `Content` again (also while a retry races the first
+          call, which then gets `POST_PUBLISHING`, 409, for a moment).
+        - The returned id is also `Post.contentId`.
+
+        Errors: `GUEST_NOT_ALLOWED` (403), `POST_NOT_FOUND` (404),
+        `POST_PUBLISHING` (409), `VALIDATION_FAILED` (422, with a field error
+        `/audio` (`AUDIO_UNAVAILABLE`) when there is no ready audio, `/title`
+        when there is no title, or `/albumId` (`ALBUM_NOT_FOUND`)).
+      x-rate-limit:
+        - key: account
+          limit: 30
+          window: 1h
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientPlatform'
+        - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The published item.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Content'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/albums/{albumId}/songs:
+    put:
+      operationId: setAlbumSongs
+      tags:
+        - Posting
+      summary: Set the order of an album's songs
+      description: |
+        Send the album's whole song list in the order to play it, the same
+        "send everything" idea as the library's playlists: `songIds` must be
+        exactly the ids of the songs now on the album (each once, none
+        missing, none extra). The songs get track numbers 1, 2, 3, ... in that
+        order. Only the album's owner can do this; another user's album and
+        an unknown id are both `ALBUM_NOT_FOUND` (404).
+
+        Errors: `GUEST_NOT_ALLOWED` (403), `ALBUM_NOT_FOUND` (404),
+        `ALBUM_SONGS_MISMATCH` (422, `meta.missing`, `meta.unknown`,
+        `meta.duplicates`).
+      x-rate-limit:
+        - key: account
+          limit: 60
+          window: 1m
+      parameters:
+        - $ref: '#/components/parameters/AlbumId'
+        - $ref: '#/components/parameters/ClientPlatform'
+        - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlbumSongsReplace'
+            example:
+              songIds:
+                - 6650f1c2a4b7e9d3c1f00c12
+                - 6650f1c2a4b7e9d3c1f00c11
+      responses:
+        '200':
+          description: The order now stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumSongs'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /me/liked-songs:
     get:
       operationId: listLikedSongs
@@ -5041,6 +5550,16 @@ components:
               type: integer
               examples:
                 - 50
+            audioMaxBytes:
+              type: integer
+              examples:
+                - 209715200
+              description: Largest audio upload for a post, in bytes (PUT /me/posts/{postId}/audio).
+            audioMaxDurationMs:
+              type: integer
+              examples:
+                - 1800000
+              description: Longest recording for a post, in milliseconds.
     ErrorCode:
       type: string
       description: |
@@ -5060,6 +5579,14 @@ components:
 
         Codes of artist pages (tag Artists): an unknown artist is the generic `NOT_FOUND` (404).
         - `CANNOT_FOLLOW_SELF` (422): the artist to follow is the caller.
+
+        Codes of posting (tag Posting):
+        - `POST_NOT_FOUND` (404): no post with that id for this user (also another user's post).
+        - `POST_NOT_DRAFT` (409): the post is published (or being published), so it can no longer change.
+        - `POST_PUBLISHING` (409): a publish of this post is still running; retry shortly.
+        - `ALBUM_NOT_FOUND` (404, or a field error in a 422): the album is not one of the user's own.
+        - `ALBUM_SONGS_MISMATCH` (422): the song list is not exactly the album's songs; `meta` has `missing`, `unknown`, `duplicates`.
+        - `AUDIO_TOO_LONG` (422): the recording is longer than `limits.audioMaxDurationMs`.
       enum:
         - MALFORMED_REQUEST
         - VALIDATION_FAILED
@@ -5148,6 +5675,12 @@ components:
         - PLAYLIST_NOT_EDITABLE
         - COMMENT_NOT_FOUND
         - CANNOT_FOLLOW_SELF
+        - POST_NOT_FOUND
+        - POST_NOT_DRAFT
+        - POST_PUBLISHING
+        - ALBUM_NOT_FOUND
+        - ALBUM_SONGS_MISMATCH
+        - AUDIO_TOO_LONG
         - UPLOAD_NOT_FOUND
         - UPLOAD_EXPIRED
         - UPLOAD_INCOMPLETE
@@ -7274,6 +7807,268 @@ components:
           maxItems: 50
           items:
             $ref: '#/components/schemas/ListenEvent'
+    PostType:
+      type: string
+      description: What is being made. Only songs can be put on an album.
+      enum:
+        - song
+        - story
+    PostCreate:
+      type: object
+      required:
+        - type
+      additionalProperties: false
+      properties:
+        type:
+          $ref: '#/components/schemas/PostType'
+        title:
+          type:
+            - string
+            - 'null'
+          maxLength: 100
+        albumId:
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+        genre:
+          type:
+            - string
+            - 'null'
+          maxLength: 50
+        tags:
+          type: array
+          maxItems: 20
+          description: Up to 10 are kept after trimming, dropping empties and duplicates.
+          items:
+            type: string
+            maxLength: 60
+        location:
+          type:
+            - string
+            - 'null'
+          maxLength: 100
+        backgroundTrackId:
+          type:
+            - string
+            - 'null'
+          maxLength: 64
+        reduceNoise:
+          type: boolean
+    PostStatus:
+      type: string
+      description: |
+        `draft` can be changed; `publishing` is a publish in progress (a few
+        moments); `published` has become the `Content` item `contentId`.
+      enum:
+        - draft
+        - publishing
+        - published
+    PostAudio:
+      type: object
+      description: The recording as stored. The file's address is never given here; once published, play it with `GET /songs/{songId}/playback`.
+      required:
+        - mimeType
+        - sizeBytes
+        - durationMs
+        - status
+      properties:
+        mimeType:
+          type: string
+          examples:
+            - audio/mp4
+        sizeBytes:
+          type: integer
+          minimum: 1
+        durationMs:
+          type: integer
+          minimum: 1
+          description: As sent by the app (the server does not decode the file).
+        status:
+          type: string
+          enum:
+            - processing
+            - ready
+            - failed
+          description: '`ready` as soon as the upload answers (there is no audio processing yet).'
+    Post:
+      type: object
+      description: |
+        A song or story in the making, in the user's private post workspace.
+        Absent and `null` fields are not set.
+      required:
+        - id
+        - type
+        - status
+        - title
+        - albumId
+        - genre
+        - tags
+        - location
+        - backgroundTrackId
+        - reduceNoise
+        - audio
+        - waveform
+        - image
+        - contentId
+        - createdAt
+        - updatedAt
+        - publishedAt
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        type:
+          $ref: '#/components/schemas/PostType'
+        status:
+          $ref: '#/components/schemas/PostStatus'
+        title:
+          type:
+            - string
+            - 'null'
+          maxLength: 100
+        albumId:
+          description: One of the user's own albums (songs only); the song goes last on it when published.
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+        genre:
+          type:
+            - string
+            - 'null'
+          maxLength: 50
+        tags:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            maxLength: 30
+        location:
+          type:
+            - string
+            - 'null'
+          maxLength: 100
+        backgroundTrackId:
+          type:
+            - string
+            - 'null'
+          maxLength: 64
+          description: Stored as sent; there is no background-track catalogue yet.
+        reduceNoise:
+          type: boolean
+          description: Stored for later; the server does not process audio yet.
+        audio:
+          oneOf:
+            - $ref: '#/components/schemas/PostAudio'
+            - type: 'null'
+        waveform:
+          type:
+            - array
+            - 'null'
+          description: 128 levels from 0 to 1 once the audio is uploaded; `null` before.
+          minItems: 1
+          maxItems: 1024
+          items:
+            type: number
+            minimum: 0
+            maximum: 1
+        image:
+          description: The cover, with `palette` and `blurhash`.
+          oneOf:
+            - $ref: '#/components/schemas/Image'
+            - type: 'null'
+        contentId:
+          description: The published item's id (`Content.id`, `Song.id`); `null` until published.
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+        publishedAt:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+    PostUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      description: JSON Merge Patch of a draft. `null` clears a field.
+      properties:
+        title:
+          type:
+            - string
+            - 'null'
+          maxLength: 100
+        albumId:
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+        genre:
+          type:
+            - string
+            - 'null'
+          maxLength: 50
+        tags:
+          type: array
+          maxItems: 20
+          description: The whole new list.
+          items:
+            type: string
+            maxLength: 60
+        location:
+          type:
+            - string
+            - 'null'
+          maxLength: 100
+        backgroundTrackId:
+          type:
+            - string
+            - 'null'
+          maxLength: 64
+        reduceNoise:
+          type: boolean
+    PostAudioMultipart:
+      type: object
+      required:
+        - file
+        - durationMs
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: The recording (M4A/MP4, AAC, MP3 or WAV), up to `limits.audioMaxBytes`.
+        durationMs:
+          type: integer
+          minimum: 1
+          description: Its length in whole milliseconds, up to `limits.audioMaxDurationMs`.
+        levels:
+          type: string
+          contentMediaType: application/json
+          description: 'JSON array of numbers from 0 to 1 (at most 40000): the loudness sampled while recording, about 20 a second.'
+    AlbumSongsReplace:
+      type: object
+      required:
+        - songIds
+      additionalProperties: false
+      properties:
+        songIds:
+          type: array
+          description: Exactly the ids of the songs now on the album, each once, in the order to play them.
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/Id'
+    AlbumSongs:
+      type: object
+      required:
+        - albumId
+        - songIds
+      properties:
+        albumId:
+          $ref: '#/components/schemas/Id'
+        songIds:
+          type: array
+          items:
+            $ref: '#/components/schemas/Id'
     LikedSong:
       description: A song in Liked songs, with when the user liked it.
       allOf:
@@ -7724,6 +8519,13 @@ components:
       in: path
       required: true
       description: A playlist's id (`Content.id` of an item of type `playlist`).
+      schema:
+        $ref: '#/components/schemas/Id'
+    PostId:
+      name: postId
+      in: path
+      required: true
+      description: A post's id (`Post.id`, from `POST /me/posts`).
       schema:
         $ref: '#/components/schemas/Id'
     ArtistId:

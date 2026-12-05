@@ -108,6 +108,14 @@ ContentId:
   schema:
     $ref: './schemas.yaml#/Id'
 
+PostId:
+  name: postId
+  in: path
+  required: true
+  description: A post's id (`Post.id`, from `POST /me/posts`).
+  schema:
+    $ref: './schemas.yaml#/Id'
+
 SongId:
   name: songId
   in: path
