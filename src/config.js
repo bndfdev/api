@@ -31,6 +31,9 @@ const TOKEN_LIMITS = Object.freeze({
 // OWASP's minimum for argon2id (memory in KiB), and the most a deployment may ask for.
 const ARGON2_DEFAULTS = Object.freeze({ memoryKib: 19456, timeCost: 2, parallelism: 1 });
 const ARGON2_LIMITS = Object.freeze({ memoryKib: 1048576, timeCost: 10, parallelism: 16 });
+// Posted audio: the owner's defaults (200 MB, 30 minutes) and the most a deployment may ask for (2 GB, 6 hours).
+const AUDIO_DEFAULTS = Object.freeze({ maxBytes: 200 * 1024 * 1024, maxDurationMs: 30 * 60 * 1000 });
+const AUDIO_LIMITS = Object.freeze({ maxBytes: 2 * 1024 * 1024 * 1024, maxDurationMs: 6 * 60 * 60 * 1000 });
 // Most reverse proxies (load balancers, CDNs) we would ever stack in front of the API.
 const MAX_TRUSTED_PROXY_HOPS = 10;
 
@@ -357,6 +360,11 @@ function loadConfig(env = process.env, { validate = true } = {}) {
     .trim().replace(/\/+$/, '');
   if (!/^https?:\/\/[^\s/]+/.test(mediaPublicUrl)) invalid.push('MEDIA_PUBLIC_URL (must be an http or https address)');
 
+  // --- Posting: audio limits (PUT /v1/me/posts/{postId}/audio, GET /config limits) ---
+  // Defaults chosen by the owner: 200 MB and 30 minutes. The ceilings only stop a typo from removing the limit.
+  const audioMaxBytes = readBoundedInt(env, 'AUDIO_MAX_BYTES', AUDIO_DEFAULTS.maxBytes, AUDIO_LIMITS.maxBytes, invalid);
+  const audioMaxDurationMs = readBoundedInt(env, 'AUDIO_MAX_DURATION_MS', AUDIO_DEFAULTS.maxDurationMs, AUDIO_LIMITS.maxDurationMs, invalid);
+
   // --- Phone numbers ---
   // Which countries' numbers may be verified (ISO 3166 codes), until GET /countries says so per country.
   // Empty means every country.
@@ -448,7 +456,7 @@ function loadConfig(env = process.env, { validate = true } = {}) {
     app: Object.freeze({ minimumVersions: Object.freeze(minimumVersions), latestVersions: Object.freeze(latestVersions) }),
     features: Object.freeze({ guestMode, phoneVerificationRequired }),
     countries: Object.freeze({ contentRegions: Object.freeze(contentRegions), defaultCountry }),
-    media: Object.freeze({ storage: mediaStorage, dir: mediaDir, publicUrl: mediaPublicUrl }),
+    media: Object.freeze({ storage: mediaStorage, dir: mediaDir, publicUrl: mediaPublicUrl, audioMaxBytes, audioMaxDurationMs }),
   });
 }
 

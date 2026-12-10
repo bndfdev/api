@@ -26,6 +26,7 @@ const { router: defaultLibraryRouter } = require('./modules/player/libraryRoutes
 const { router: defaultCommentsRouter } = require('./modules/player/commentRoutes');
 const { router: defaultArtistsRouter } = require('./modules/player/artistRoutes');
 const { router: defaultSocialRouter } = require('./modules/social/routes');
+const { router: defaultPostsRouter, audioRouter: defaultPostAudioRouter } = require('./modules/posts/routes');
 const { storage: defaultStorage } = require('./providers/storage');
 const { clientVersionGate: defaultVersionGate } = require('./middleware/clientVersion');
 
@@ -40,7 +41,8 @@ const ROOT = path.join(__dirname, '..');
  *   notificationSettingsRouter?: import('express').Router, contentRouter?: import('express').Router, versionGate?: Function,
  *   storage?: object, handPickedRouter?: import('express').Router, playerRouter?: import('express').Router,
  *   libraryRouter?: import('express').Router, commentsRouter?: import('express').Router,
- *   artistsRouter?: import('express').Router, socialRouter?: import('express').Router}} [options]
+ *   artistsRouter?: import('express').Router, socialRouter?: import('express').Router,
+ *   postsRouter?: import('express').Router, postAudioRouter?: import('express').Router}} [options]
  *   `extend` is a hook used only by tests to add routes after the legacy
  *   mounts and before the /v1 404 and error handlers. `trustProxy` overrides
  *   config.trustProxy (tests). `authRouter` replaces the sign-up and login
@@ -53,6 +55,8 @@ const ROOT = path.join(__dirname, '..');
  *   playlists, playback, transcripts and listens), `libraryRouter` the listener's library (likes, the library's
  *   playlists, Add to Playlist), `commentsRouter` the comments on songs, `artistsRouter` artist pages and following,
  *   and `socialRouter` social login and linked identities (POST /auth/social, GET/POST /me/identities).
+ *   `postsRouter` replaces the posting routes (drafts, cover, publish, album order) and `postAudioRouter` the audio
+ *   upload, which is mounted before the spec validator because the audio is too big for its in-memory upload.
  */
 function createApp({
   extend,
@@ -73,6 +77,8 @@ function createApp({
   commentsRouter = defaultCommentsRouter,
   artistsRouter = defaultArtistsRouter,
   socialRouter = defaultSocialRouter,
+  postsRouter = defaultPostsRouter,
+  postAudioRouter = defaultPostAudioRouter,
   versionGate = defaultVersionGate,
   storage = defaultStorage,
 } = {}) {
@@ -181,6 +187,9 @@ function createApp({
   // App builds older than the minimum for their platform get 426 UPGRADE_REQUIRED, before anything else is
   // checked: an old build may send requests in an older shape, and must see "update", not a validation error.
   v1.use(versionGate);
+  // The audio upload (PUT /me/posts/{postId}/audio) is streamed to disk by its own router, so it comes before the
+  // validator, which would read it into memory and refuse anything over 10 MB (see ignorePaths in validate.js).
+  v1.use(postAudioRouter);
   v1.use(openApiValidator(config));
   v1.use(metaRouter);
   v1.use(sessionsRouter);
@@ -199,6 +208,7 @@ function createApp({
   v1.use(commentsRouter);
   v1.use(artistsRouter);
   v1.use(socialRouter);
+  v1.use(postsRouter);
   v1.use(notFound);
   app.use('/v1', v1);
 

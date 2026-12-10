@@ -82,6 +82,17 @@ const contentSchema = new mongoose.Schema({
   // then: the player then uses the newest item's `addedAt`, else `createdAt`. Not `updatedAt`, which moves with
   // any change (Hide Content too).
   songsUpdatedAt: { type: Date },
+
+  // Posting (v1, POST /me/posts/{postId}/publish). Songs and stories, all optional: absent on other types and on
+  // content stored before. No defaults, so documents created through this model do not get them.
+  genre: { type: String },
+  tags: { type: [String], default: undefined },
+  location: { type: String },
+  // The background track mixed under the recording (a catalogue that does not exist yet: stored, not checked).
+  backgroundTrackId: { type: String },
+  reduceNoise: { type: Boolean },
+  // When the post was published (`createdAt` is the same moment for content made by publishing).
+  publishedAt: { type: Date },
 }, { collection: 'contents', timestamps: true });
 
 contentSchema.pre('validate', function setTitleLower() {

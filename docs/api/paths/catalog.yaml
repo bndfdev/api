@@ -97,7 +97,7 @@ config:
                 guestMode: true
                 phoneVerificationRequired: true
                 socialLogin: { apple: false, google: false, facebook: false }
-              limits: { maxInterests: 100, avatarMaxBytes: 10485760, bannerMaxBytes: 10485760, nameMaxLength: 50 }
+              limits: { maxInterests: 100, avatarMaxBytes: 10485760, bannerMaxBytes: 10485760, nameMaxLength: 50, audioMaxBytes: 209715200, audioMaxDurationMs: 1800000 }
       '304': { $ref: '../components/responses.yaml#/NotModified' }
       '426': { $ref: '../components/responses.yaml#/UpgradeRequired' }
       '429': { $ref: '../components/responses.yaml#/TooManyRequests' }

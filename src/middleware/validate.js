@@ -26,8 +26,9 @@ function openApiValidator(config) {
     validateApiSpec: false,
     ignoreUndocumented: false,
     fileUploader: { limits: { ...UPLOAD_LIMITS } },
-    // Health is unversioned: the spec lists it at the server root, not under /v1.
-    ignorePaths: /^(\/v1)?\/health(\/ready)?\/?$/,
+    // Health is unversioned: the spec lists it at the server root, not under /v1. The audio upload is handled
+    // (and validated) by its own router (src/modules/posts/routes.js) because of its size.
+    ignorePaths: /^(\/v1)?\/health(\/ready)?\/?$|^(\/v1)?\/me\/posts\/[^/]+\/audio\/?$/,
   });
 }
 

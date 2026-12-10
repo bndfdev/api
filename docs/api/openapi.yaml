@@ -82,6 +82,26 @@ tags:
     description: Signed-in devices and linked sign-in methods.
   - name: Devices
     description: Push notification registration.
+  - name: Posting
+    description: |
+      Making a song or story: a private draft, its audio and cover, then
+      publishing it as a normal `Content` item (built in
+      `src/modules/posts`; the recording phase of the app). Accounts only:
+      guests get `403 GUEST_NOT_ALLOWED`.
+
+      - A draft is a **post**, kept apart from `Content`: it is not in
+        `GET /me/content`, the Profile or the player until it is published.
+      - Flow: `POST /me/posts`, then `PUT .../audio` and optionally
+        `PUT .../image` and `PATCH` for the details, then
+        `POST .../publish`. Only a draft can change (`POST_NOT_DRAFT`).
+      - **No audio processing yet** (no audio tools on the server): the
+        app sends the length and the loudness samples, the server makes the
+        128-level waveform from them and trusts the length within the
+        limits in `GET /config`.
+      - A published song plays through `GET /songs/{songId}` and
+        `/playback` unchanged. Stories are published as `type: story`
+        items, but the player's endpoints serve songs only.
+      - Retries: `Idempotency-Key` on creating, uploading and publishing.
   - name: Player
     description: |
       Listening: songs, albums, playlists, playback addresses, transcripts
@@ -255,6 +275,20 @@ paths:
     $ref: './paths/player.yaml#/playlistSongs'
   /me/listens:
     $ref: './paths/player.yaml#/meListens'
+
+  # Posting: drafts, audio, cover, publish, album order
+  /me/posts:
+    $ref: './paths/posts.yaml#/mePosts'
+  /me/posts/{postId}:
+    $ref: './paths/posts.yaml#/mePost'
+  /me/posts/{postId}/audio:
+    $ref: './paths/posts.yaml#/mePostAudio'
+  /me/posts/{postId}/image:
+    $ref: './paths/posts.yaml#/mePostImage'
+  /me/posts/{postId}/publish:
+    $ref: './paths/posts.yaml#/mePostPublish'
+  /me/albums/{albumId}/songs:
+    $ref: './paths/posts.yaml#/meAlbumSongs'
 
   # Media player: the listener's library
   /me/liked-songs:
